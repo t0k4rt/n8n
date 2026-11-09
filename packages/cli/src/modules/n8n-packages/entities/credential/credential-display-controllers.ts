@@ -1,9 +1,14 @@
 import type { SerializedCredentialData } from '@n8n/api-types';
-import type { INodeProperties } from 'n8n-workflow';
+import isEqual from 'lodash/isEqual';
+import { NodeHelpers, type INodeProperties } from 'n8n-workflow';
 
 import type { CredentialTypes } from '@/credential-types';
 
-import { isExpressionOnly } from './credential-export-policy';
+import {
+	isExpressionOnly,
+	NEVER_EXPORTED_KEYS,
+	omitNeverExportedKeys,
+} from './credential-export-policy';
 
 // A secret can never have one of these types, so a value of such a field may travel in a package.
 const CONTROLLER_FIELD_TYPES = new Set<INodeProperties['type']>([
@@ -59,36 +64,59 @@ export function findDisplayControllers(
 }
 
 /**
- * The fields of a credential type, with the fields of its parent types.
- * A field of the type replaces a parent field of the same name.
+ * The fields of a credential type, with the fields of its parent types (`extends`).
+ * Merges like the credential runtime: a field of the type replaces a parent field of the same name.
  * Returns `undefined` when this instance does not know the type.
  */
 export function resolveCredentialProperties(
 	credentialTypes: CredentialTypes,
 	typeName: string,
+	path: readonly string[] = [],
 ): INodeProperties[] | undefined {
 	if (!credentialTypes.recognizes(typeName)) return undefined;
 
-	// `getParentTypes` lists the nearest parent first, so reverse it to apply the farthest first.
-	const lineage = [...credentialTypes.getParentTypes(typeName).reverse(), typeName];
-	const byName = new Map<string, INodeProperties>();
-	for (const name of lineage) {
-		if (!credentialTypes.recognizes(name)) continue;
-		for (const property of credentialTypes.getByName(name).properties) {
-			byName.set(property.name, property);
-		}
+	const type = credentialTypes.getByName(typeName);
+	const combined: INodeProperties[] = [];
+	for (const parentName of type.extends ?? []) {
+		if (path.includes(parentName)) continue;
+		const parentProperties = resolveCredentialProperties(credentialTypes, parentName, [
+			...path,
+			typeName,
+		]);
+		if (parentProperties) NodeHelpers.mergeNodeProperties(combined, parentProperties);
 	}
-	return [...byName.values()];
+	NodeHelpers.mergeNodeProperties(combined, type.properties);
+	return combined;
 }
 
-/** The value shapes that the fields of a controller type can hold. */
-export function isPlainControllerValue(
+function optionValues(property: INodeProperties): unknown[] {
+	return (property.options ?? []).flatMap((option) => ('value' in option ? [option.value] : []));
+}
+
+/**
+ * Whether a plain value is one that the field can hold: a boolean for a toggle, a number for a
+ * number field, and a listed option value (or values) for an options field.
+ */
+export function isConfirmedControllerValue(
+	properties: INodeProperties[],
+	name: string,
 	value: unknown,
 ): value is string | number | boolean | string[] {
-	if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
-		return true;
+	const property = properties.find((candidate) => candidate.name === name);
+	if (!property) return false;
+
+	switch (property.type) {
+		case 'boolean':
+			return typeof value === 'boolean';
+		case 'number':
+			return typeof value === 'number' && Number.isFinite(value);
+		case 'options':
+			return optionValues(property).includes(value);
+		case 'multiOptions':
+			return Array.isArray(value) && value.every((entry) => optionValues(property).includes(entry));
+		default:
+			return false;
 	}
-	return Array.isArray(value) && value.every((entry) => typeof entry === 'string');
 }
 
 /**
@@ -100,7 +128,9 @@ export function keepConfirmedCredentialData(
 	data: SerializedCredentialData,
 	properties: INodeProperties[] | undefined,
 ): { data: SerializedCredentialData | undefined; dropped: string[] } {
-	const expressionKeys = Object.keys(data).filter((key) => isExpressionOnly(data[key]));
+	const expressionKeys = Object.keys(data).filter(
+		(key) => !NEVER_EXPORTED_KEYS.has(key) && isExpressionOnly(data[key]),
+	);
 	const controllers =
 		properties === undefined
 			? new Set<string>()
@@ -109,7 +139,16 @@ export function keepConfirmedCredentialData(
 	const kept: SerializedCredentialData = {};
 	const dropped: string[] = [];
 	for (const [key, value] of Object.entries(data)) {
-		if (expressionKeys.includes(key) || (controllers.has(key) && isPlainControllerValue(value))) {
+		if (expressionKeys.includes(key)) {
+			// A never-exported key inside an expression value is removed, as the exporter does.
+			const cleaned = omitNeverExportedKeys(value);
+			kept[key] = cleaned;
+			if (!isEqual(cleaned, value)) dropped.push(key);
+		} else if (
+			properties !== undefined &&
+			controllers.has(key) &&
+			isConfirmedControllerValue(properties, key, value)
+		) {
 			kept[key] = value;
 		} else {
 			dropped.push(key);

@@ -423,7 +423,6 @@ describe('CredentialExporter', () => {
 			const { exporter, finder, credentialTypes } = makeExporter();
 			credentialTypes.recognizes.mockReturnValue(recognized);
 			credentialTypes.getByName.mockReturnValue(postgresLikeType);
-			credentialTypes.getParentTypes.mockReturnValue([]);
 			finder.findCredentialForUser.mockResolvedValue(
 				makeCredential({ type: 'postgres', data: await encryptedData(data) }),
 			);
@@ -472,7 +471,6 @@ describe('CredentialExporter', () => {
 			const { exporter, finder, credentialTypes } = makeExporter();
 			credentialTypes.recognizes.mockReturnValue(true);
 			credentialTypes.getByName.mockReturnValue(postgresLikeType);
-			credentialTypes.getParentTypes.mockReturnValue([]);
 			finder.findCredentialForUser.mockResolvedValue(
 				makeCredential({
 					type: 'postgres',
@@ -532,7 +530,6 @@ describe('CredentialExporter', () => {
 		it('resolves controllers declared by a parent type', async () => {
 			const { exporter, finder, credentialTypes } = makeExporter();
 			credentialTypes.recognizes.mockReturnValue(true);
-			credentialTypes.getParentTypes.mockReturnValue(['parentType']);
 			credentialTypes.getByName.mockImplementation((name) =>
 				name === 'parentType'
 					? {
@@ -545,6 +542,7 @@ describe('CredentialExporter', () => {
 					: {
 							name: 'childType',
 							displayName: 'Child',
+							extends: ['parentType'],
 							properties: [
 								{
 									displayName: 'User',
@@ -575,6 +573,16 @@ describe('CredentialExporter', () => {
 				username: '={{ $vars.USER }}',
 				authentication: true,
 			});
+		});
+
+		it('does not export a controller value that the field cannot hold', async () => {
+			const parsed = await exportPostgresLike({
+				ssl: 'hunter2',
+				allowUnauthorizedCerts: 'false',
+				caCertificate: '={{ $secrets.ca }}',
+			});
+
+			expect(parsed.data).toEqual({ caCertificate: '={{ $secrets.ca }}' });
 		});
 
 		it('marks the data as complete when the controllers were the only omitted values', async () => {

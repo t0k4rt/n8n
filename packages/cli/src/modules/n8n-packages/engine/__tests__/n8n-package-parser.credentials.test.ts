@@ -55,7 +55,6 @@ describe('N8nPackageParser.getCredentials', () => {
 	beforeEach(() => {
 		logger.warn.mockClear();
 		credentialTypes.recognizes.mockReset().mockReturnValue(false);
-		credentialTypes.getParentTypes.mockReset().mockReturnValue([]);
 		credentialTypes.getByName.mockReset();
 	});
 
@@ -286,6 +285,31 @@ describe('N8nPackageParser.getCredentials', () => {
 				caCertificate: EXPRESSION,
 				ssl: 'require',
 				allowUnauthorizedCerts: false,
+			});
+
+			expect(credential?.data).toEqual({ caCertificate: EXPRESSION });
+			expect(logger.warn).toHaveBeenCalledTimes(1);
+		});
+
+		it('removes a never-exported key from inside an expression value', async () => {
+			knowType(postgresLike);
+
+			const credential = await readPostgresLike({
+				host: { value: EXPRESSION, oauthTokenData: { access_token: 'plain-token' } },
+			});
+
+			expect(credential?.data).toEqual({ host: { value: EXPRESSION } });
+			expect(credential?.dataIsComplete).toBe(false);
+			expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('plain-token');
+		});
+
+		it('drops a controller value that the field cannot hold', async () => {
+			knowType(postgresLike);
+
+			const credential = await readPostgresLike({
+				caCertificate: EXPRESSION,
+				ssl: 'hunter2',
+				allowUnauthorizedCerts: 'false',
 			});
 
 			expect(credential?.data).toEqual({ caCertificate: EXPRESSION });

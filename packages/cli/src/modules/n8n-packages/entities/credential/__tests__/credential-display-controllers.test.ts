@@ -1,6 +1,15 @@
 import type { INodeProperties } from 'n8n-workflow';
 
-import { findDisplayControllers, isPlainControllerValue } from '../credential-display-controllers';
+import { mock } from 'vitest-mock-extended';
+
+import type { CredentialTypes } from '@/credential-types';
+
+import {
+	findDisplayControllers,
+	isConfirmedControllerValue,
+	keepConfirmedCredentialData,
+	resolveCredentialProperties,
+} from '../credential-display-controllers';
 
 // Mirrors the Postgres credential: a toggle controls `ssl`, and `ssl` controls three secrets.
 const postgresLike: INodeProperties[] = [
@@ -16,6 +25,7 @@ const postgresLike: INodeProperties[] = [
 		name: 'ssl',
 		type: 'options',
 		options: [
+			{ name: 'Allow', value: 'allow' },
 			{ name: 'Disable', value: 'disable' },
 			{ name: 'Require', value: 'require' },
 		],
@@ -192,12 +202,166 @@ describe('findDisplayControllers', () => {
 	});
 });
 
-describe('isPlainControllerValue', () => {
-	it.each([true, false, 0, 5432, 'require', ['a', 'b']])('accepts %j', (value) => {
-		expect(isPlainControllerValue(value)).toBe(true);
+describe('isConfirmedControllerValue', () => {
+	const properties: INodeProperties[] = [
+		{ displayName: 'Toggle', name: 'toggle', type: 'boolean', default: false },
+		{ displayName: 'Port', name: 'port', type: 'number', default: 1 },
+		{
+			displayName: 'Mode',
+			name: 'mode',
+			type: 'options',
+			options: [
+				{ name: 'A', value: 'a' },
+				{ name: 'B', value: 'b' },
+			],
+			default: 'a',
+		},
+		{
+			displayName: 'Scopes',
+			name: 'scopes',
+			type: 'multiOptions',
+			options: [
+				{ name: 'Read', value: 'read' },
+				{ name: 'Write', value: 'write' },
+			],
+			default: [],
+		},
+		{ displayName: 'Host', name: 'host', type: 'string', default: '' },
+	];
+
+	it.each([
+		['toggle', true],
+		['toggle', false],
+		['port', 5432],
+		['mode', 'b'],
+		['scopes', ['read', 'write']],
+		['scopes', []],
+	])('accepts %s = %j', (name, value) => {
+		expect(isConfirmedControllerValue(properties, name, value)).toBe(true);
 	});
 
-	it.each([null, undefined, {}, [1, {}], [['x']]])('rejects %j', (value) => {
-		expect(isPlainControllerValue(value)).toBe(false);
+	it.each([
+		['toggle', 'false'],
+		['toggle', 1],
+		['port', '5432'],
+		['port', Number.NaN],
+		['mode', 'not-listed'],
+		['mode', ['a']],
+		['scopes', ['read', 'admin']],
+		['scopes', 'read'],
+		['host', 'db.internal'],
+		['missing', true],
+	])('rejects %s = %j', (name, value) => {
+		expect(isConfirmedControllerValue(properties, name, value)).toBe(false);
+	});
+});
+
+describe('resolveCredentialProperties', () => {
+	function typesFrom(
+		definitions: Record<string, { extends?: string[]; properties: INodeProperties[] }>,
+	) {
+		const credentialTypes = mock<CredentialTypes>();
+		credentialTypes.recognizes.mockImplementation((name) => name in definitions);
+		credentialTypes.getByName.mockImplementation((name) => ({
+			name,
+			displayName: name,
+			...definitions[name],
+		}));
+		return credentialTypes;
+	}
+
+	const field = (name: string, label: string): INodeProperties => ({
+		displayName: label,
+		name,
+		type: 'string',
+		default: '',
+	});
+
+	it('returns undefined for a type that this instance does not know', () => {
+		expect(resolveCredentialProperties(typesFrom({}), 'unknown')).toBeUndefined();
+	});
+
+	it('lets a field of the type replace a parent field of the same name', () => {
+		const properties = resolveCredentialProperties(
+			typesFrom({
+				parent: { properties: [field('shared', 'Parent'), field('onlyParent', 'Parent')] },
+				child: { extends: ['parent'], properties: [field('shared', 'Child')] },
+			}),
+			'child',
+		);
+
+		expect(properties?.map(({ name, displayName }) => `${name}:${displayName}`).sort()).toEqual([
+			'onlyParent:Parent',
+			'shared:Child',
+		]);
+	});
+
+	it('merges several parents in the order of `extends`, like the credential runtime', () => {
+		const properties = resolveCredentialProperties(
+			typesFrom({
+				grandparent: { properties: [field('shared', 'Grandparent')] },
+				first: { extends: ['grandparent'], properties: [] },
+				second: { properties: [field('shared', 'Second')] },
+				child: { extends: ['first', 'second'], properties: [] },
+			}),
+			'child',
+		);
+
+		expect(properties?.find(({ name }) => name === 'shared')?.displayName).toBe('Second');
+	});
+
+	it('skips a parent that this instance does not know', () => {
+		const properties = resolveCredentialProperties(
+			typesFrom({ child: { extends: ['missing'], properties: [field('own', 'Own')] } }),
+			'child',
+		);
+
+		expect(properties?.map(({ name }) => name)).toEqual(['own']);
+	});
+
+	it('terminates on a cycle in `extends`', () => {
+		const properties = resolveCredentialProperties(
+			typesFrom({
+				a: { extends: ['b'], properties: [field('a', 'A')] },
+				b: { extends: ['a'], properties: [field('b', 'B')] },
+			}),
+			'a',
+		);
+
+		expect(properties?.map(({ name }) => name).sort()).toEqual(['a', 'b']);
+	});
+});
+
+describe('keepConfirmedCredentialData', () => {
+	const EXPRESSION = '={{ $secrets.ca }}';
+
+	it('removes a never-exported key from inside a kept expression value', () => {
+		const { data, dropped } = keepConfirmedCredentialData(
+			{ nested: { token: EXPRESSION, oauthTokenData: { access_token: 'plain-token' } } },
+			postgresLike,
+		);
+
+		expect(data).toEqual({ nested: { token: EXPRESSION } });
+		expect(dropped).toEqual(['nested']);
+	});
+
+	it('drops a top-level never-exported key', () => {
+		const { data, dropped } = keepConfirmedCredentialData(
+			{ caCertificate: EXPRESSION, oauthTokenData: EXPRESSION },
+			postgresLike,
+		);
+
+		expect(data).toEqual({ caCertificate: EXPRESSION });
+		expect(dropped).toEqual(['oauthTokenData']);
+	});
+
+	it('drops a controller value that the field cannot hold', () => {
+		const { data, dropped } = keepConfirmedCredentialData(
+			{ caCertificate: EXPRESSION, ssl: 'hunter2', allowUnauthorizedCerts: 'false' },
+			postgresLike,
+		);
+
+		expect(data).toEqual({ caCertificate: EXPRESSION });
+		expect(dropped.sort()).toEqual(['allowUnauthorizedCerts', 'ssl']);
 	});
 });

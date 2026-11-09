@@ -522,7 +522,7 @@ export class N8nPackageParser {
 		if (dropped.length === 0) return credential;
 
 		this.logger.warn(
-			`Package credential file at ${path}: dropped plain values of ${dropped.join(', ')}. Only expressions and values that control which fields show can travel in a package.`,
+			`Package credential file at ${path}: dropped values of ${dropped.join(', ')}. Only expressions and values that control which fields show can travel in a package.`,
 		);
 
 		const { data: _discarded, ...rest } = credential;

@@ -11,7 +11,7 @@ import { CredentialTypes } from '@/credential-types';
 
 import {
 	findDisplayControllers,
-	isPlainControllerValue,
+	isConfirmedControllerValue,
 	resolveCredentialProperties,
 } from './credential-display-controllers';
 import { selectCredentialDataForExport } from './credential-export-policy';
@@ -132,7 +132,7 @@ export class CredentialExporter {
 		const exported: SerializedCredentialData = { ...expressionData };
 		for (const name of findDisplayControllers(properties, Object.keys(expressionData))) {
 			const value = decryptedData[name];
-			if (name in exported || !isPlainControllerValue(value)) continue;
+			if (name in exported || !isConfirmedControllerValue(properties, name, value)) continue;
 			exported[name] = value;
 		}
 		return exported;
