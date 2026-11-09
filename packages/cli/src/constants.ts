@@ -70,6 +70,21 @@ export const UNKNOWN_FAILURE_REASON = 'Unknown failure reason';
 export const WORKFLOW_REACTIVATE_INITIAL_TIMEOUT = 1000; // 1 second
 export const WORKFLOW_REACTIVATE_MAX_TIMEOUT = 24 * 60 * 60 * 1000; // 1 day
 
+<<<<<<< HEAD
+=======
+/** A reactivated trigger that stays up at least this long starts its retry backoff over. */
+export const WORKFLOW_REACTIVATE_STABLE_PERIOD = 60 * 1000; // 1 minute
+
+/** Max in-process attempts to activate a single trigger node before recording it as failed. */
+export const TRIGGER_ACTIVATION_MAX_ATTEMPTS = 5;
+
+/** Max in-process attempts to externally deregister a single webhook before abandoning it. */
+export const TRIGGER_TEARDOWN_MAX_ATTEMPTS = 3;
+
+/** Base delay between external webhook deregistration attempts; doubles per attempt. */
+export const TRIGGER_TEARDOWN_RETRY_INITIAL_DELAY_MS = 1000;
+
+>>>>>>> b43750c4 (fix(core): Keep retry backoff when a trigger fails right after reactivation (#43105))
 export const SETTINGS_LICENSE_CERT_KEY = 'license.cert';
 
 export const CREDENTIAL_BLANKING_VALUE = '__n8n_BLANK_VALUE_e5362baf-c777-4d57-a609-6eaf1f9e87f6';
