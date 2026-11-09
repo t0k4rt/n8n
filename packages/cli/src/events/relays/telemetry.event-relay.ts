@@ -66,6 +66,7 @@ import { detectKubernetesProvider, detectRuntime } from '@/utils/detect-runtime'
 
 import { EventRelay } from './event-relay';
 import { Telemetry } from '../../telemetry';
+import { toTrustedSourceTelemetryFacets } from '@n8n/inbound-auth';
 
 // Max size for node_graph_string to avoid exceeding telemetry payload limits (32 KB), leaving room for other fields
 const MAX_NODE_GRAPH_STRING_SIZE = 24 * 1024;
@@ -380,6 +381,20 @@ export class TelemetryEventRelay extends EventRelay {
 			'hitl-response-actioned': (event) => this.hitlResponseActioned(event),
 			'runner-disconnected': (event) => this.runnerDisconnected(event),
 			'memory-guard-execution-stopped': (event) => this.memoryGuardExecutionStopped(event),
+			'trusted-source-created': (event) => this.trustedSourceCreated(event),
+			'trusted-source-updated': (event) => this.trustedSourceUpdated(event),
+			'trusted-source-deleted': (event) => this.trustedSourceDeleted(event),
+			'trusted-source-healthy': (event) => this.trustedSourceHealthy(event),
+			'trusted-source-first-authenticated': (event) => this.trustedSourceFirstAuthenticated(event),
+			'app-created': (event) => this.appCreated(event),
+			'app-visibility-changed': (event) => this.appVisibilityChanged(event),
+			'app-deleted': (event) => this.appDeleted(event),
+			'app-published': (event) => this.appPublished(event),
+			'app-unpublished': (event) => this.appUnpublished(event),
+			'app-build-finished': (event) => this.appBuildFinished(event),
+			'app-opened': (event) => this.appOpened(event),
+			'app-interacted': (event) => this.appInteracted(event),
+			'app-bindings-changed': (event) => this.appBindingsChanged(event),
 		});
 	}
 
@@ -571,6 +586,197 @@ export class TelemetryEventRelay extends EventRelay {
 			variables_pushed: variablesPushed,
 			public_api: publicApi,
 		});
+	}
+
+	// #endregion
+
+	// #region Apps
+
+	private appCreated({
+		userId,
+		threadId,
+		appId,
+		projectId,
+		visibility,
+	}: RelayEventMap['app-created']) {
+		this.telemetry.track(TELEMETRY_EVENT.APPS.USER_CREATED_APP, {
+			app_id: appId,
+			project_id: projectId,
+			user_id: userId,
+			thread_id: threadId,
+			visibility,
+		});
+	}
+
+	private appVisibilityChanged({
+		userId,
+		appId,
+		from,
+		to,
+	}: RelayEventMap['app-visibility-changed']) {
+		this.telemetry.track(TELEMETRY_EVENT.APPS.USER_CHANGED_APP_VISIBILITY, {
+			app_id: appId,
+			user_id: userId,
+			from,
+			to,
+		});
+	}
+
+	private appDeleted({ userId, appId, wasPublished }: RelayEventMap['app-deleted']) {
+		this.telemetry.track(TELEMETRY_EVENT.APPS.USER_DELETED_APP, {
+			app_id: appId,
+			user_id: userId,
+			was_published: wasPublished,
+		});
+	}
+
+	private appPublished({
+		userId,
+		appId,
+		versionId,
+		visibility,
+		isFirstPublish,
+	}: RelayEventMap['app-published']) {
+		this.telemetry.track(TELEMETRY_EVENT.APPS.USER_PUBLISHED_APP, {
+			app_id: appId,
+			version_id: versionId,
+			user_id: userId,
+			access_level: visibility,
+			is_first_publish: isFirstPublish,
+		});
+	}
+
+	private appUnpublished({ userId, appId }: RelayEventMap['app-unpublished']) {
+		this.telemetry.track(TELEMETRY_EVENT.APPS.USER_UNPUBLISHED_APP, {
+			app_id: appId,
+			user_id: userId,
+		});
+	}
+
+	private appBuildFinished({
+		userId,
+		threadId,
+		appId,
+		versionId,
+		changeSource,
+		status,
+		attempts,
+		durationMs,
+	}: RelayEventMap['app-build-finished']) {
+		this.telemetry.track(TELEMETRY_EVENT.APPS.APP_BUILD_FINISHED, {
+			app_id: appId,
+			version_id: versionId,
+			user_id: userId,
+			thread_id: threadId,
+			change_source: changeSource,
+			status,
+			attempts,
+			duration_ms: durationMs,
+		});
+	}
+
+	private appOpened({ userId, appId, versionId, isPreview }: RelayEventMap['app-opened']) {
+		this.telemetry.track(TELEMETRY_EVENT.APPS.USER_INTERACTED_WITH_APP, {
+			app_id: appId,
+			version_id: versionId,
+			user_id: userId,
+			interaction_type: 'app_opened',
+			is_preview: isPreview,
+		});
+	}
+
+	private appBindingsChanged({
+		appId,
+		projectId,
+		versionId,
+		userId,
+		workflowCount,
+		dataTableCount,
+		agentCount,
+		addedCount,
+		removedCount,
+	}: RelayEventMap['app-bindings-changed']) {
+		this.telemetry.track(TELEMETRY_EVENT.APPS.USER_CHANGED_APP_BINDINGS, {
+			app_id: appId,
+			project_id: projectId,
+			version_id: versionId,
+			user_id: userId,
+			workflow_count: workflowCount,
+			data_table_count: dataTableCount,
+			agent_count: agentCount,
+			added_count: addedCount,
+			removed_count: removedCount,
+		});
+	}
+
+	private appInteracted({
+		userId,
+		appId,
+		versionId,
+		interactionType,
+		isPreview,
+	}: RelayEventMap['app-interacted']) {
+		this.telemetry.track(TELEMETRY_EVENT.APPS.USER_INTERACTED_WITH_APP, {
+			app_id: appId,
+			version_id: versionId,
+			user_id: userId,
+			interaction_type: interactionType,
+			is_preview: isPreview,
+		});
+	}
+
+	// #endregion
+
+	// #region Trusted sources
+
+	private trustedSourceCreated({
+		user,
+		sourceId,
+		facets,
+	}: RelayEventMap['trusted-source-created']) {
+		this.telemetry.track(TELEMETRY_EVENT.TRUSTED_SOURCES.USER_CREATED_TRUSTED_SOURCE, {
+			user_id: user.id,
+			source_id: sourceId,
+			...toTrustedSourceTelemetryFacets(facets),
+		});
+	}
+
+	private trustedSourceUpdated({
+		user,
+		sourceId,
+		facets,
+	}: RelayEventMap['trusted-source-updated']) {
+		this.telemetry.track(TELEMETRY_EVENT.TRUSTED_SOURCES.USER_UPDATED_TRUSTED_SOURCE, {
+			user_id: user.id,
+			source_id: sourceId,
+			...toTrustedSourceTelemetryFacets(facets),
+		});
+	}
+
+	private trustedSourceDeleted({ sourceId, user }: RelayEventMap['trusted-source-deleted']) {
+		this.telemetry.track(TELEMETRY_EVENT.TRUSTED_SOURCES.USER_DELETED_TRUSTED_SOURCE, {
+			source_id: sourceId,
+			user_id: user.id,
+		});
+	}
+
+	private trustedSourceHealthy({ sourceId }: RelayEventMap['trusted-source-healthy']) {
+		this.telemetry.track(TELEMETRY_EVENT.TRUSTED_SOURCES.TRUSTED_SOURCE_BECAME_HEALTHY, {
+			source_id: sourceId,
+		});
+	}
+
+	private trustedSourceFirstAuthenticated({
+		sourceId,
+		surface,
+	}: RelayEventMap['trusted-source-first-authenticated']) {
+		this.telemetry.track(
+			TELEMETRY_EVENT.TRUSTED_SOURCES.TRUSTED_SOURCE_AUTHENTICATED_FIRST_REQUEST,
+			{
+				source_id: sourceId,
+				surface,
+			},
+		);
 	}
 
 	// #endregion
@@ -878,6 +1084,7 @@ export class TelemetryEventRelay extends EventRelay {
 		method,
 		apiVersion,
 		userAgent,
+		client,
 	}: RelayEventMap['public-api-invoked']) {
 		this.telemetry.trackApiInvocation({
 			user_id: userId,
@@ -885,6 +1092,7 @@ export class TelemetryEventRelay extends EventRelay {
 			method,
 			api_version: apiVersion,
 			user_agent: userAgent,
+			client,
 		});
 	}
 
