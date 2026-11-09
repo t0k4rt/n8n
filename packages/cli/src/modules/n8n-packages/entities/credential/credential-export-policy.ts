@@ -10,7 +10,7 @@ import type { CredentialExportPolicy } from '../../n8n-packages.types';
 const NEVER_EXPORTED_KEYS = new Set(['oauthTokenData']);
 
 // Whether every leaf inside the value is an expression, so filtering strips nothing.
-function isExpressionOnly(value: unknown): boolean {
+export function isExpressionOnly(value: unknown): boolean {
 	if (typeof value === 'string') return containsExpression(value);
 	if (Array.isArray(value)) return value.length > 0 && value.every(isExpressionOnly);
 	if (isObject(value)) {

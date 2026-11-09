@@ -22,23 +22,30 @@ describe('serializedCredentialSchema', () => {
 		expect(() => serializedCredentialSchema.parse(credential)).not.toThrow();
 	});
 
-	it('rejects a literal leaf in data', () => {
+	it('accepts plain boolean, number, string and string list values', () => {
+		// The package reader decides which plain values stay. The schema checks the shape only.
 		const credential = {
 			id: 'cred-1',
-			name: 'GitHub',
-			type: 'githubApi',
-			data: { token: 'ghp_plaintextsecret' },
+			name: 'Postgres',
+			type: 'postgres',
+			data: {
+				allowUnauthorizedCerts: false,
+				port: 5432,
+				ssl: 'require',
+				scopes: ['read', 'write'],
+				caCertificate: '={{ $secrets.ca }}',
+			},
 		};
 
-		expect(() => serializedCredentialSchema.parse(credential)).toThrow();
+		expect(() => serializedCredentialSchema.parse(credential)).not.toThrow();
 	});
 
-	it('rejects a nested literal leaf in data', () => {
+	it('rejects a null value in data', () => {
 		const credential = {
 			id: 'cred-1',
 			name: 'GitHub',
 			type: 'githubApi',
-			data: { nested: { token: '={{ $vars.ok }}', leak: 'secret' } },
+			data: { token: null },
 		};
 
 		expect(() => serializedCredentialSchema.parse(credential)).toThrow();

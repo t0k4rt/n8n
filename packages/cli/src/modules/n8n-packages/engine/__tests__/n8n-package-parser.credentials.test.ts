@@ -1,7 +1,9 @@
 import type { Logger } from '@n8n/backend-common';
 import { UserError } from '@n8n/errors';
+import type { ICredentialType } from 'n8n-workflow';
 import { mock } from 'vitest-mock-extended';
 
+import type { CredentialTypes } from '@/credential-types';
 import type { NodeTypes } from '@/node-types';
 
 import type { WorkflowSerializer } from '../../entities/workflow/workflow.serializer';
@@ -41,11 +43,26 @@ const topLevelEntry: ManifestEntry = {
 };
 
 describe('N8nPackageParser.getCredentials', () => {
+	const logger = mock<Logger>();
+	const credentialTypes = mock<CredentialTypes>();
 	const parser = new N8nPackageParser(
-		mock<Logger>(),
+		logger,
 		mock<NodeTypes>(),
 		mock<WorkflowSerializer>(),
+		credentialTypes,
 	);
+
+	beforeEach(() => {
+		logger.warn.mockClear();
+		credentialTypes.recognizes.mockReset().mockReturnValue(false);
+		credentialTypes.getParentTypes.mockReset().mockReturnValue([]);
+		credentialTypes.getByName.mockReset();
+	});
+
+	function knowType(type: ICredentialType) {
+		credentialTypes.recognizes.mockImplementation((name) => name === type.name);
+		credentialTypes.getByName.mockReturnValue(type);
+	}
 
 	it('reads a credential file from the top-level credentials folder, keyed by id', async () => {
 		const credential = {
@@ -164,23 +181,123 @@ describe('N8nPackageParser.getCredentials', () => {
 		);
 	});
 
-	it('throws a UserError when a data value is not an expression', async () => {
-		const reader = makeReader(manifestWith({ credentials: [topLevelEntry] }), {
-			'credentials/github-cred-1/credential.json': {
-				id: 'cred-1',
-				name: 'GitHub',
-				type: 'githubApi',
-				data: { accessToken: 'plain-secret' },
-			},
+	describe('plain values in credential data', () => {
+		const postgresLike: ICredentialType = {
+			name: 'postgres',
+			displayName: 'Postgres',
+			properties: [
+				{ displayName: 'Host', name: 'host', type: 'string', default: '' },
+				{
+					displayName: 'Password',
+					name: 'password',
+					type: 'string',
+					typeOptions: { password: true },
+					default: '',
+				},
+				{
+					displayName: 'Allow Unauthorized Certs',
+					name: 'allowUnauthorizedCerts',
+					type: 'boolean',
+					default: false,
+				},
+				{
+					displayName: 'SSL',
+					name: 'ssl',
+					type: 'options',
+					options: [{ name: 'Require', value: 'require' }],
+					displayOptions: { show: { allowUnauthorizedCerts: [false] } },
+					default: 'disable',
+				},
+				{
+					displayName: 'CA Certificate',
+					name: 'caCertificate',
+					type: 'string',
+					typeOptions: { password: true },
+					displayOptions: { show: { ssl: ['require'] } },
+					default: '',
+				},
+			],
+		};
+
+		async function readPostgresLike(data: Record<string, unknown>) {
+			const reader = makeReader(manifestWith({ credentials: [topLevelEntry] }), {
+				'credentials/github-cred-1/credential.json': {
+					id: 'cred-1',
+					name: 'GitHub',
+					type: 'postgres',
+					data,
+				},
+			});
+			return (await parser.getCredentials(reader)).get('cred-1');
+		}
+
+		it('keeps a plain controller of a field that carries an expression', async () => {
+			knowType(postgresLike);
+
+			const credential = await readPostgresLike({
+				caCertificate: EXPRESSION,
+				ssl: 'require',
+				allowUnauthorizedCerts: false,
+			});
+
+			expect(credential?.data).toEqual({
+				caCertificate: EXPRESSION,
+				ssl: 'require',
+				allowUnauthorizedCerts: false,
+			});
+			expect(logger.warn).not.toHaveBeenCalled();
 		});
 
-		const error = await parser.getCredentials(reader).catch((e: unknown) => e);
+		it('drops a plain value of a secret field and warns without logging the value', async () => {
+			knowType(postgresLike);
 
-		expect(error).toBeInstanceOf(UserError);
-		expect(error).toHaveProperty(
-			'message',
-			'Package credential file at credentials/github-cred-1/credential.json failed schema validation.',
-		);
+			const credential = await readPostgresLike({
+				caCertificate: EXPRESSION,
+				password: 'plain-secret',
+			});
+
+			expect(credential?.data).toEqual({ caCertificate: EXPRESSION });
+			expect(credential?.dataIsComplete).toBe(false);
+			expect(logger.warn).toHaveBeenCalledTimes(1);
+			expect(JSON.stringify(logger.warn.mock.calls)).toContain('password');
+			expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('plain-secret');
+		});
+
+		it('drops a plain value of a field that is not in the credential type', async () => {
+			knowType(postgresLike);
+
+			const credential = await readPostgresLike({ host: EXPRESSION, notAField: 'x' });
+
+			expect(credential?.data).toEqual({ host: EXPRESSION });
+			expect(logger.warn).toHaveBeenCalledTimes(1);
+		});
+
+		it('drops a plain controller that no exported expression depends on', async () => {
+			knowType(postgresLike);
+
+			const credential = await readPostgresLike({ host: EXPRESSION, ssl: 'require' });
+
+			expect(credential?.data).toEqual({ host: EXPRESSION });
+			expect(logger.warn).toHaveBeenCalledTimes(1);
+		});
+
+		it('drops every plain value when the credential type is not known', async () => {
+			const credential = await readPostgresLike({
+				caCertificate: EXPRESSION,
+				ssl: 'require',
+				allowUnauthorizedCerts: false,
+			});
+
+			expect(credential?.data).toEqual({ caCertificate: EXPRESSION });
+			expect(logger.warn).toHaveBeenCalledTimes(1);
+		});
+
+		it('omits data when every value was dropped', async () => {
+			const credential = await readPostgresLike({ password: 'plain-secret' });
+
+			expect(credential).not.toHaveProperty('data');
+			expect(credential?.dataIsComplete).toBe(false);
+		});
 	});
 
 	it('throws a UserError when the file id does not match the manifest id', async () => {

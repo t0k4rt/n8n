@@ -1,14 +1,17 @@
 import type { CredentialsEntity, User } from '@n8n/db';
 import { CredentialDataError, Credentials } from 'n8n-core';
-import { jsonParse, type ICredentialDataDecryptedObject } from 'n8n-workflow';
+import { jsonParse, type ICredentialDataDecryptedObject, type ICredentialType } from 'n8n-workflow';
 import { mock } from 'vitest-mock-extended';
 
 import type { CredentialsFinderService } from '@n8n/backend-services';
+
+import type { CredentialTypes } from '@/credential-types';
 
 import { CapturingWriter } from '../../../io/__tests__/utils/capturing-writer';
 import { CredentialExporter } from '../credential.exporter';
 import { CredentialSerializer } from '../credential.serializer';
 import type { CredentialRequirement, WorkflowCredentialRequirement } from '../credential.types';
+import type { CredentialExportPolicy } from '../../../n8n-packages.types';
 
 const user = mock<User>({ id: 'user-1' });
 
@@ -54,9 +57,51 @@ function makeRequirement(
 
 function makeExporter() {
 	const finder = mock<CredentialsFinderService>();
-	const exporter = new CredentialExporter(finder, new CredentialSerializer());
-	return { exporter, finder };
+	const credentialTypes = mock<CredentialTypes>();
+	const exporter = new CredentialExporter(finder, new CredentialSerializer(), credentialTypes);
+	return { exporter, finder, credentialTypes };
 }
+
+// Mirrors the Postgres credential: a toggle controls `ssl`, and `ssl` controls the secrets.
+const postgresLikeType: ICredentialType = {
+	name: 'postgres',
+	displayName: 'Postgres',
+	properties: [
+		{ displayName: 'Host', name: 'host', type: 'string', default: '' },
+		{
+			displayName: 'Password',
+			name: 'password',
+			type: 'string',
+			typeOptions: { password: true },
+			default: '',
+		},
+		{
+			displayName: 'Allow Unauthorized Certs',
+			name: 'allowUnauthorizedCerts',
+			type: 'boolean',
+			default: false,
+		},
+		{
+			displayName: 'SSL',
+			name: 'ssl',
+			type: 'options',
+			options: [
+				{ name: 'Disable', value: 'disable' },
+				{ name: 'Require', value: 'require' },
+			],
+			displayOptions: { show: { allowUnauthorizedCerts: [false] } },
+			default: 'disable',
+		},
+		{
+			displayName: 'CA Certificate',
+			name: 'caCertificate',
+			type: 'string',
+			typeOptions: { password: true },
+			displayOptions: { show: { ssl: ['allow', 'require'] } },
+			default: '',
+		},
+	],
+};
 
 describe('CredentialExporter', () => {
 	it.each([
@@ -364,6 +409,182 @@ describe('CredentialExporter', () => {
 					credentialExportPolicy: 'expression-values-only',
 				}),
 			).rejects.toThrow(CredentialDataError);
+		});
+	});
+
+	describe('fields that control which credential fields show', () => {
+		async function exportPostgresLike(
+			data: ICredentialDataDecryptedObject,
+			{
+				policy = 'expression-values-only',
+				recognized = true,
+			}: { policy?: CredentialExportPolicy; recognized?: boolean } = {},
+		) {
+			const { exporter, finder, credentialTypes } = makeExporter();
+			credentialTypes.recognizes.mockReturnValue(recognized);
+			credentialTypes.getByName.mockReturnValue(postgresLikeType);
+			credentialTypes.getParentTypes.mockReturnValue([]);
+			finder.findCredentialForUser.mockResolvedValue(
+				makeCredential({ type: 'postgres', data: await encryptedData(data) }),
+			);
+			const writer = new CapturingWriter();
+
+			await exporter.export({
+				user,
+				requirements: [makeRequirement({ credentialType: 'postgres' })],
+				writer,
+				credentialExportPolicy: policy,
+			});
+
+			return jsonParse<{ data?: Record<string, unknown>; dataIsComplete?: boolean }>(
+				writer.files[0].content,
+			);
+		}
+
+		it('exports the plain controllers of a hidden field that carries an expression', async () => {
+			const parsed = await exportPostgresLike({
+				host: 'db.internal',
+				password: 'plain-secret',
+				allowUnauthorizedCerts: false,
+				ssl: 'require',
+				caCertificate: '={{ $secrets.ca }}',
+			});
+
+			expect(parsed.data).toEqual({
+				caCertificate: '={{ $secrets.ca }}',
+				ssl: 'require',
+				allowUnauthorizedCerts: false,
+			});
+			expect(parsed.dataIsComplete).toBe(false);
+		});
+
+		it('exports a needed controller even when it equals its default', async () => {
+			const parsed = await exportPostgresLike({
+				ssl: 'disable',
+				allowUnauthorizedCerts: false,
+				caCertificate: '={{ $secrets.ca }}',
+			});
+
+			expect(parsed.data).toMatchObject({ ssl: 'disable', allowUnauthorizedCerts: false });
+		});
+
+		it('never exports a plain secret, even when an expression exports next to it', async () => {
+			const { exporter, finder, credentialTypes } = makeExporter();
+			credentialTypes.recognizes.mockReturnValue(true);
+			credentialTypes.getByName.mockReturnValue(postgresLikeType);
+			credentialTypes.getParentTypes.mockReturnValue([]);
+			finder.findCredentialForUser.mockResolvedValue(
+				makeCredential({
+					type: 'postgres',
+					data: await encryptedData({
+						password: 'plain-secret',
+						ssl: 'require',
+						caCertificate: '={{ $secrets.ca }}',
+					}),
+				}),
+			);
+			const writer = new CapturingWriter();
+
+			await exporter.export({
+				user,
+				requirements: [makeRequirement({ credentialType: 'postgres' })],
+				writer,
+				credentialExportPolicy: 'expression-values-only',
+			});
+
+			expect(writer.files[0].content).not.toContain('plain-secret');
+		});
+
+		it('adds nothing when the exported expression sits in an always visible field', async () => {
+			const parsed = await exportPostgresLike({
+				host: '={{ $vars.host }}',
+				ssl: 'require',
+				allowUnauthorizedCerts: true,
+			});
+
+			expect(parsed.data).toEqual({ host: '={{ $vars.host }}' });
+		});
+
+		it('adds nothing when the credential has no expression', async () => {
+			const parsed = await exportPostgresLike({ ssl: 'require', host: 'db.internal' });
+
+			expect(parsed.data).toBeUndefined();
+		});
+
+		it('adds nothing under no-values', async () => {
+			const parsed = await exportPostgresLike(
+				{ ssl: 'require', caCertificate: '={{ $secrets.ca }}' },
+				{ policy: 'no-values' },
+			);
+
+			expect(parsed.data).toBeUndefined();
+		});
+
+		it('exports as before when the credential type is not recognized', async () => {
+			const parsed = await exportPostgresLike(
+				{ ssl: 'require', caCertificate: '={{ $secrets.ca }}' },
+				{ recognized: false },
+			);
+
+			expect(parsed.data).toEqual({ caCertificate: '={{ $secrets.ca }}' });
+		});
+
+		it('resolves controllers declared by a parent type', async () => {
+			const { exporter, finder, credentialTypes } = makeExporter();
+			credentialTypes.recognizes.mockReturnValue(true);
+			credentialTypes.getParentTypes.mockReturnValue(['parentType']);
+			credentialTypes.getByName.mockImplementation((name) =>
+				name === 'parentType'
+					? {
+							name: 'parentType',
+							displayName: 'Parent',
+							properties: [
+								{ displayName: 'Auth', name: 'authentication', type: 'boolean', default: false },
+							],
+						}
+					: {
+							name: 'childType',
+							displayName: 'Child',
+							properties: [
+								{
+									displayName: 'User',
+									name: 'username',
+									type: 'string',
+									displayOptions: { show: { authentication: [true] } },
+									default: '',
+								},
+							],
+						},
+			);
+			finder.findCredentialForUser.mockResolvedValue(
+				makeCredential({
+					type: 'childType',
+					data: await encryptedData({ authentication: true, username: '={{ $vars.USER }}' }),
+				}),
+			);
+			const writer = new CapturingWriter();
+
+			await exporter.export({
+				user,
+				requirements: [makeRequirement({ credentialType: 'childType' })],
+				writer,
+				credentialExportPolicy: 'expression-values-only',
+			});
+
+			expect(jsonParse<{ data: unknown }>(writer.files[0].content).data).toEqual({
+				username: '={{ $vars.USER }}',
+				authentication: true,
+			});
+		});
+
+		it('marks the data as complete when the controllers were the only omitted values', async () => {
+			const parsed = await exportPostgresLike({
+				ssl: 'require',
+				allowUnauthorizedCerts: false,
+				caCertificate: '={{ $secrets.ca }}',
+			});
+
+			expect(parsed.dataIsComplete).toBe(true);
 		});
 	});
 });
